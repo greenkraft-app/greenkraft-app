@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, Fragment } from "react";
 import { createClient } from "@supabase/supabase-js";
 import Deee from "./deee/Deee";
-import { borderouEAchizitie, construiesteCentralizator, foaieFractii, comparaLuni, numeLunaMare } from "./centralizator";
+import { borderouEAchizitie, construiesteCentralizator, foaieFractii, adaugaFoaie, incarcaXLSXStil, comparaLuni, numeLunaMare } from "./centralizator";
 
 // ── Supabase client ───────────────────────────────────────────
 const sb = createClient(
@@ -3011,20 +3011,22 @@ export default function App() {
   // Luna pentru foile „Fractii” si „Centralizator” din Raportul Complet: cele alese in lista, altfel ultima luna cu fractii importate
   const luniFractii = [...new Set(fractiiTratare.map((f) => f.luna))].sort((a, b) => comparaLuni(b, a));
   const lunaCentr = rapLunaCentr === "-" ? "" : (luniFractii.includes(rapLunaCentr) ? rapLunaCentr : (luniFractii[0] || ""));
-  const adaugaFoaieAoa = (XLSX, wb, nume, foaie) => {
-    const ws = XLSX.utils.aoa_to_sheet(foaie.aoa);
-    ws["!cols"] = foaie.cols.map((w) => ({ wch: w }));
-    if (foaie.merges?.length) ws["!merges"] = foaie.merges;
-    foaie.formate.forEach(([r, c, z]) => { const cel = ws[XLSX.utils.encode_cell({ r, c })]; if (cel) cel.z = z; });
-    XLSX.utils.book_append_sheet(wb, ws, nume);
-  };
 
   const exportExcel = async (type) => {
     setRapLoading(true);
     try {
-      const XLSX = await loadXLSX();
+      // Raportul Complet cu Centralizator foloseste biblioteca cu stiluri (tabele colorate); daca nu se incarca, iese la fel, dar fara culori
+      const cuCentralizator = type === "all" && !!lunaCentr;
+      const XLSX = (cuCentralizator && await incarcaXLSXStil()) || await loadXLSX();
       const wb = XLSX.utils.book_new();
       let fileName = "raport.xlsx";
+      // primele foi: Centralizator <Luna>, apoi Fractii
+      if (cuCentralizator) {
+        const fr = fractiiTratare.filter((f) => f.luna === lunaCentr);
+        adaugaFoaie(XLSX, wb, "Centralizator " + numeLunaMare(lunaCentr).split(" ")[0],
+          construiesteCentralizator({ luna: lunaCentr, achizitii: colRows, borderouri: registru, pvuri: pvList, livrari: livRows, produse: produseList, fractii: fr }));
+        adaugaFoaie(XLSX, wb, "Fractii", foaieFractii(lunaCentr, fr));
+      }
       if (type === "pf" || type === "all") {
         const rows = buildPFRows();
         const ws = XLSX.utils.aoa_to_sheet([RAP_HEADERS, ...rows]);
@@ -3068,12 +3070,6 @@ export default function App() {
         ws["!cols"] = RAP_HEADERS_STOC.map(h => ({ wch: Math.max(12, h.length + 2) }));
         XLSX.utils.book_append_sheet(wb, ws, "Stoc pe Deșeu");
         if (type === "stoc") fileName = `raport_Stoc_${today().replace(/\./g, "-")}.xlsx`;
-      }
-      if (type === "all" && lunaCentr) {
-        const fr = fractiiTratare.filter((f) => f.luna === lunaCentr);
-        adaugaFoaieAoa(XLSX, wb, "Fractii", foaieFractii(lunaCentr, fr));
-        adaugaFoaieAoa(XLSX, wb, "Centralizator " + numeLunaMare(lunaCentr).split(" ")[0],
-          construiesteCentralizator({ luna: lunaCentr, achizitii: colRows, borderouri: registru, pvuri: pvList, livrari: livRows, produse: produseList, fractii: fr }));
       }
       if (type === "all") fileName = `raport_complet_${today().replace(/\./g, "-")}.xlsx`;
       XLSX.writeFile(wb, fileName);
