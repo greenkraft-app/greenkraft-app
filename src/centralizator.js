@@ -95,17 +95,17 @@ export function liniiAchizitii({ luna, achizitii = [], borderouri = [], pvuri = 
   const linii = [];
   achizitii
     .filter((c) => String(c.nr_doc ?? "").trim() && lunaDinData(c.data) === luna && !bLuna.some((b) => borderouEAchizitie(b, c)))
-    .forEach((c) => linii.push({ sursa: "Achizitii", nume: String(c.furn ?? "").trim(), sub: codDeseu(c.produs, produse), kg: numar(c.cant), val: numar(c.cant) * numar(c.pret) }));
-  bLuna.forEach((b) => linii.push({ sursa: "Borderou PF", nume: String(b.furnizor ?? "").trim(), sub: codDeseu(b.denumire, produse), kg: numar(b.cantitate), val: numar(b.cantitate) * numar(b.pu) }));
+    .forEach((c) => linii.push({ sursa: "Achizitii", nume: String(c.furn ?? "").trim(), den: String(c.produs ?? "").trim(), sub: codDeseu(c.produs, produse), kg: numar(c.cant), val: numar(c.cant) * numar(c.pret) }));
+  bLuna.forEach((b) => linii.push({ sursa: "Borderou PF", nume: String(b.furnizor ?? "").trim(), den: String(b.denumire ?? "").trim(), sub: codDeseu(b.denumire, produse), kg: numar(b.cantitate), val: numar(b.cantitate) * numar(b.pu) }));
   pvuri.filter((p) => lunaDinData(p.data) === luna).forEach((p) => (p.materiale || []).filter((m) => m.den).forEach((m) =>
-    linii.push({ sursa: "PV titlu gratuit", nume: String(p.client_denumire ?? "").trim(), sub: m.cod ? formatCod(m.cod) : codDeseu(m.den, produse), kg: numar(m.cant), val: 0 })));
+    linii.push({ sursa: "PV titlu gratuit", nume: String(p.client_denumire ?? "").trim(), den: String(m.den ?? "").trim(), sub: m.cod ? formatCod(m.cod) : codDeseu(m.den, produse), kg: numar(m.cant), val: 0 })));
   return linii.filter((l) => l.kg || l.val).map((l) => ({ ...l, sub: l.sub || "Fara cod" }));
 }
 
-export function liniiLivrari({ luna, livrari = [] }) {
+export function liniiLivrari({ luna, livrari = [], produse = [] }) {
   return livrari
     .filter((r) => String(r.nr ?? "").trim() && lunaDinData(r.data) === luna)
-    .map((r) => ({ nume: String(r.client ?? "").trim(), sub: String(r.produs ?? "").trim() || "(fara produs)", kg: numar(r.cant), val: numar(r.cant) * numar(r.pret) }))
+    .map((r) => ({ nume: String(r.client ?? "").trim(), sub: String(r.produs ?? "").trim() || "(fara produs)", cod: codDeseu(r.produs, produse), kg: numar(r.cant), val: numar(r.cant) * numar(r.pret) }))
     .filter((l) => l.kg || l.val);
 }
 
@@ -157,8 +157,13 @@ export function foaieFractii(luna, fractii) {
 }
 
 // ── foaia „Centralizator <Luna>” ──────────────────────────────
-// Sus: titlu. Stanga (A-D): achizitiile lunii pe furnizor si cod. Dreapta (G-J): tratat, achizitii pe cod, livrari. Departe (L-P): fractiile rezultate.
+// Sus: titlu. Stanga (A-E): achizitiile lunii pe furnizor si articol, in doua tabele: DEEE (16 02 14 si 20 01 36) si celelalte.
+// Mijloc (G-K): achizitii pe cod si livrari. Dreapta (M-Q): fractiile rezultate din tratare, iar langa ele (S-V) tabelul TRATAT.
 const DECALAJ = 3; // randuri deasupra tabelelor: titlu, subtitlu, rand liber
+export const COD_DEEE = ["16 02 14", "20 01 36"]; // codurile care se trateaza: raman in acelasi tabel
+const cheieSub = (cod, den) => cod + "\u0001" + den;
+const desfaSub = (s) => { const i = s.indexOf("\u0001"); return i < 0 ? { cod: s, den: "" } : { cod: s.slice(0, i), den: s.slice(i + 1) }; };
+const subsSortate = (subs) => subs.map((s) => ({ ...desfaSub(s.nume), kg: s.kg, val: s.val })).sort((a, b) => colat(a.cod, b.cod) || colat(a.den, b.den));
 
 export function construiesteCentralizator({ luna, achizitii, borderouri, pvuri, livrari, produse, fractii = [] }) {
   const grila = new Map();
@@ -168,103 +173,113 @@ export function construiesteCentralizator({ luna, achizitii, borderouri, pvuri, 
   const stil = (r1, c1, r2, c2, nume) => stiluri.push([r1 + DECALAJ, c1, r2 + DECALAJ, c2, nume]);
   const KG = "#,##0.00", LEI = "#,##0.00", PRET = "0.0000";
   const pretMediu = (val, kg) => (kg ? val / kg : "");
+  const numeLunaMica = LUNI_RO[+luna.split(".")[0] - 1].toUpperCase();
 
-  const ach = agrega(liniiAchizitii({ luna, achizitii, borderouri, pvuri, produse }), colat);
-  const liv = agrega(liniiLivrari({ luna, livrari }), colat);
-  const numeLunaMica = LUNI_RO[+luna.split(".")[0] - 1];
+  // achizitii: o linie pe (furnizor, cod, articol)
+  const toate = liniiAchizitii({ luna, achizitii, borderouri, pvuri, produse });
+  const pentruTabel = (linii) => agrega(linii.map((l) => ({ ...l, sub: cheieSub(l.sub, l.den || "") })), colat);
+  const achDeee = pentruTabel(toate.filter((l) => COD_DEEE.includes(l.sub)));
+  const achAlte = pentruTabel(toate.filter((l) => !COD_DEEE.includes(l.sub)));
+  const ach = agrega(toate.map((l) => ({ ...l, sub: l.sub })), colat); // pe cod, pentru tabelul „Achizitii pe cod” si pentru Tratat
+  const denCod = new Map(); // denumirea articolului pentru fiecare cod: cea cu cele mai multe kg
+  { const kgDen = new Map(); toate.forEach((l) => { const k = l.sub + "\u0001" + (l.den || ""); kgDen.set(k, (kgDen.get(k) || 0) + l.kg); });
+    [...kgDen.entries()].sort((a, b) => b[1] - a[1]).forEach(([k]) => { const { cod, den } = desfaSub(k); if (den && !denCod.has(cod)) denCod.set(cod, den); }); }
+  const liv = agrega(liniiLivrari({ luna, livrari, produse }).map((l) => ({ ...l, sub: cheieSub(l.cod, l.sub) })), colat);
   const coduri = codurileTratate(fractii);
 
   // titlu
   grila.set("0,0", `CENTRALIZATOR ${numeLuna(luna).toUpperCase()}`);
   grila.set("1,0", "Achizitii (cu Nr. doc., borderouri Persoane Fizice, PV titlu gratuit), cantitati tratate si livrari. Valori in lei, cantitati in kg.");
-  maxC = 15;
-  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: 15 } }, { s: { r: 1, c: 0 }, e: { r: 1, c: 15 } });
-  stiluri.push([0, 0, 0, 15, "titlu"], [1, 0, 1, 15, "subtitlu"]);
+  const ULTIMA = 21;
+  maxC = ULTIMA;
+  merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: ULTIMA } }, { s: { r: 1, c: 0 }, e: { r: 1, c: ULTIMA } });
+  stiluri.push([0, 0, 0, ULTIMA, "titlu"], [1, 0, 1, ULTIMA, "subtitlu"]);
   inaltimi[0] = 30; inaltimi[2] = 8;
 
-  // stanga: LUNA / FURNIZOR / COD
-  ["LUNA / FURNIZOR / COD", "Total Kg", "Total Achizitie", "Pret Mediu"].forEach((t, c) => pune(0, c, t));
-  stil(0, 0, 0, 0, "antetS"); stil(0, 1, 0, 3, "antet");
-  pune(1, 0, numeLunaMica.toUpperCase()); pune(1, 1, r2(ach.kg), KG); pune(1, 2, r2(ach.val), LEI); if (ach.kg) pune(1, 3, pretMediu(ach.val, ach.kg), PRET);
-  stil(1, 0, 1, 0, "total"); stil(1, 1, 1, 3, "totalNum");
-  let r = 2;
-  ach.grupuri.forEach((g) => {
-    const gKg = g.subs.reduce((s, x) => s + x.kg, 0), gVal = g.subs.reduce((s, x) => s + x.val, 0);
-    pune(r, 0, g.nume); pune(r, 1, r2(gKg), KG); pune(r, 2, r2(gVal), LEI); if (gKg) pune(r, 3, pretMediu(gVal, gKg), PRET);
-    stil(r, 0, r, 0, "grup"); stil(r, 1, r, 3, "grupNum"); r++;
-    g.subs.forEach((s) => {
-      pune(r, 0, s.nume); pune(r, 1, r2(s.kg), KG); pune(r, 2, r2(s.val), LEI); if (s.kg) pune(r, 3, pretMediu(s.val, s.kg), PRET);
-      stil(r, 0, r, 0, "cod"); stil(r, 1, r, 3, "num"); r++;
+  // tabel pe furnizor / client, cu articolele (denumire + cod) sub fiecare; intoarce randul liber de dupa tabel
+  const tabelGrupat = (r0, c0, antetA, antetVal, agr) => {
+    let r = r0;
+    [antetA, "Cod", "Total Kg", antetVal, "Pret Mediu"].forEach((t, i) => pune(r, c0 + i, t));
+    stil(r, c0, r, c0, "antetS"); stil(r, c0 + 1, r, c0 + 4, "antet"); r++;
+    pune(r, c0, numeLunaMica); pune(r, c0 + 2, r2(agr.kg), KG); pune(r, c0 + 3, r2(agr.val), LEI); if (agr.kg) pune(r, c0 + 4, pretMediu(agr.val, agr.kg), PRET);
+    stil(r, c0, r, c0 + 1, "total"); stil(r, c0 + 2, r, c0 + 4, "totalNum"); r++;
+    agr.grupuri.forEach((g) => {
+      const subs = subsSortate(g.subs);
+      const gKg = subs.reduce((s, x) => s + x.kg, 0), gVal = subs.reduce((s, x) => s + x.val, 0);
+      pune(r, c0, g.nume); pune(r, c0 + 2, r2(gKg), KG); pune(r, c0 + 3, r2(gVal), LEI); if (gKg) pune(r, c0 + 4, pretMediu(gVal, gKg), PRET);
+      stil(r, c0, r, c0 + 1, "grup"); stil(r, c0 + 2, r, c0 + 4, "grupNum"); r++;
+      subs.forEach((s) => {
+        pune(r, c0, s.den || "(fara denumire)"); if (s.cod) pune(r, c0 + 1, s.cod);
+        pune(r, c0 + 2, r2(s.kg), KG); pune(r, c0 + 3, r2(s.val), LEI); if (s.kg) pune(r, c0 + 4, pretMediu(s.val, s.kg), PRET);
+        stil(r, c0, r, c0, "cod"); stil(r, c0 + 1, r, c0 + 1, "txtC"); stil(r, c0 + 2, r, c0 + 4, "num"); r++;
+      });
     });
-  });
+    return r;
+  };
 
-  // dreapta sus: Tratat
+  // stanga: achizitii DEEE (16 02 14 + 20 01 36), apoi, separat, celelalte
+  let r = tabelGrupat(0, 0, "ACHIZITII DEEE: FURNIZOR / ARTICOL", "Total Achizitie", achDeee);
+  if (achAlte.kg || achAlte.val || achAlte.grupuri.length) tabelGrupat(r + 1, 0, "ALTE ACHIZITII: FURNIZOR / ARTICOL", "Total Achizitie", achAlte);
+
+  // mijloc sus: achizitii pe cod
+  let q = 0;
+  ["ACHIZITII PE COD: ARTICOL", "Cod", "Total Kg", "Total Achizitie", "Pret Mediu"].forEach((t, i) => pune(q, 6 + i, t));
+  stil(q, 6, q, 6, "antetS"); stil(q, 7, q, 10, "antet"); q++;
+  const pePod = [...ach.subs].sort((a, b) => colat(a.nume, b.nume));
+  pePod.forEach((s) => {
+    pune(q, 6, denCod.get(s.nume) || "(fara denumire)"); pune(q, 7, s.nume); pune(q, 8, r2(s.kg), KG); pune(q, 9, r2(s.val), LEI); if (s.kg) pune(q, 10, pretMediu(s.val, s.kg), PRET);
+    stil(q, 6, q, 6, "cod"); stil(q, 7, q, 7, "txtC"); stil(q, 8, q, 10, "num"); q++;
+  });
+  pune(q, 6, "TOTAL"); pune(q, 8, r2(ach.kg), KG); pune(q, 9, r2(ach.val), LEI); if (ach.kg) pune(q, 10, pretMediu(ach.val, ach.kg), PRET);
+  stil(q, 6, q, 7, "total"); stil(q, 8, q, 10, "totalNum"); q += 2;
+
+  // mijloc jos: livrari pe client si articol
+  tabelGrupat(q, 6, "LIVRARI: CLIENT / ARTICOL", "Total Livrari", liv);
+
+  // fractiile din tratare, cate un bloc pe cod (cod tratat | cod fractie | denumire | kg | %)
   const pretCod = (cod) => { const s = ach.subs.find((x) => x.nume === cod); return s && s.kg ? s.val / s.kg : null; };
-  ["TRATAT", "Total Kg", "Total Valoare", "Pret Mediu"].forEach((t, i) => pune(0, 6 + i, t));
-  stil(0, 6, 0, 6, "antetS"); stil(0, 7, 0, 9, "antet");
-  let q = 1, totTratat = 0, totValTratat = 0;
-  coduri.forEach((cod) => {
-    const kg = r2(fractii.filter((f) => f.cod_tratat === cod).reduce((s, f) => s + numar(f.kg), 0));
-    const pret = pretCod(cod);
-    pune(q, 6, cod); pune(q, 7, kg, KG);
-    if (pret !== null) { pune(q, 8, r2(kg * pret), LEI); pune(q, 9, pret, PRET); totValTratat += r2(kg * pret); }
-    stil(q, 6, q, 6, "txt"); stil(q, 7, q, 9, "num");
-    totTratat += kg; q++;
-  });
-  if (coduri.length) { pune(q, 6, "TOTAL"); pune(q, 7, r2(totTratat), KG); pune(q, 8, r2(totValTratat), LEI); stil(q, 6, q, 6, "total"); stil(q, 7, q, 9, "totalNum"); q++; }
-  pune(q, 6, coduri.length ? "Valoare = kg tratat x pretul mediu de achizitie al codului, in luna respectiva." : "Nu sunt fractii importate pentru aceasta luna.");
-  stil(q, 6, q, 9, "nota"); merges.push({ s: { r: q + DECALAJ, c: 6 }, e: { r: q + DECALAJ, c: 9 } });
-  q += 2;
-
-  // dreapta mijloc: achizitii pe cod
-  ["ACHIZITII PE COD", "Total Kg", "Total Achizitie", "Pret Mediu"].forEach((t, i) => pune(q, 6 + i, t));
-  stil(q, 6, q, 6, "antetS"); stil(q, 7, q, 9, "antet"); q++;
-  ach.subs.forEach((s) => { pune(q, 6, s.nume); pune(q, 7, r2(s.kg), KG); pune(q, 8, r2(s.val), LEI); if (s.kg) pune(q, 9, pretMediu(s.val, s.kg), PRET); stil(q, 6, q, 6, "txt"); stil(q, 7, q, 9, "num"); q++; });
-  pune(q, 6, "TOTAL"); pune(q, 7, r2(ach.kg), KG); pune(q, 8, r2(ach.val), LEI); if (ach.kg) pune(q, 9, pretMediu(ach.val, ach.kg), PRET);
-  stil(q, 6, q, 6, "total"); stil(q, 7, q, 9, "totalNum"); q += 2;
-
-  // dreapta jos: livrari pe client si produs
-  ["LIVRARI: CLIENT / PRODUS", "Total Kg", "Total Livrari", "Pret Mediu"].forEach((t, i) => pune(q, 6 + i, t));
-  stil(q, 6, q, 6, "antetS"); stil(q, 7, q, 9, "antet"); q++;
-  pune(q, 6, numeLunaMica.toUpperCase()); pune(q, 7, r2(liv.kg), KG); pune(q, 8, r2(liv.val), LEI); if (liv.kg) pune(q, 9, pretMediu(liv.val, liv.kg), PRET);
-  stil(q, 6, q, 6, "total"); stil(q, 7, q, 9, "totalNum"); q++;
-  liv.grupuri.forEach((g) => {
-    const gKg = g.subs.reduce((s, x) => s + x.kg, 0), gVal = g.subs.reduce((s, x) => s + x.val, 0);
-    pune(q, 6, g.nume); pune(q, 7, r2(gKg), KG); pune(q, 8, r2(gVal), LEI); if (gKg) pune(q, 9, pretMediu(gVal, gKg), PRET);
-    stil(q, 6, q, 6, "grup"); stil(q, 7, q, 9, "grupNum"); q++;
-    g.subs.forEach((s) => {
-      pune(q, 6, s.nume); pune(q, 7, r2(s.kg), KG); pune(q, 8, r2(s.val), LEI); if (s.kg) pune(q, 9, pretMediu(s.val, s.kg), PRET);
-      stil(q, 6, q, 6, "cod"); stil(q, 7, q, 9, "num"); q++;
-    });
-  });
-
-  // departe: fractiile din tratare, cate un bloc pe cod
   const sortate = ordoneazaFractii(fractii);
   let f = 0;
   coduri.forEach((cod) => {
     const start = f;
-    ["Cod Fractie", "Denumire Fractie", "Cantitate (kg)", "% din Dezmembrat"].forEach((t, i) => pune(f, 12 + i, t));
-    stil(f, 12, f, 15, "antet"); f++;
+    ["Cod Fractie", "Denumire Fractie", "Cantitate (kg)", "% din Dezmembrat"].forEach((t, i) => pune(f, 13 + i, t));
+    stil(f, 13, f, 16, "antet"); f++;
     let total = 0;
     sortate.filter((x) => x.cod_tratat === cod).forEach((x) => {
-      pune(f, 12, x.cod_fractie); pune(f, 13, x.den_fractie); pune(f, 14, numar(x.kg), KG); pune(f, 15, numar(x.procent), "0.00");
-      stil(f, 12, f, 12, "txtC"); stil(f, 13, f, 13, "txt"); stil(f, 14, f, 15, "num");
+      pune(f, 13, x.cod_fractie); pune(f, 14, x.den_fractie); pune(f, 15, numar(x.kg), KG); pune(f, 16, numar(x.procent), "0.00");
+      stil(f, 13, f, 13, "txtC"); stil(f, 14, f, 14, "txt"); stil(f, 15, f, 16, "num");
       total += numar(x.kg); f++;
     });
-    pune(f, 13, "TOTAL OUTPUT"); pune(f, 14, r2(total), KG);
-    stil(f, 12, f, 13, "total"); stil(f, 14, f, 15, "totalNum");
-    pune(start, 11, cod);
-    stil(start, 11, f, 11, "codBloc");
-    merges.push({ s: { r: start + DECALAJ, c: 11 }, e: { r: f + DECALAJ, c: 11 } });
+    pune(f, 14, "TOTAL OUTPUT"); pune(f, 15, r2(total), KG);
+    stil(f, 13, f, 14, "total"); stil(f, 15, f, 16, "totalNum");
+    pune(start, 12, cod);
+    stil(start, 12, f, 12, "codBloc");
+    merges.push({ s: { r: start + DECALAJ, c: 12 }, e: { r: f + DECALAJ, c: 12 } });
     f += 2;
   });
 
+  // dreapta, langa fractii: Tratat (kg tratat si valoarea lor la pretul mediu de achizitie al codului)
+  ["TRATAT", "Total Kg", "Total Valoare", "Pret Mediu"].forEach((t, i) => pune(0, 18 + i, t));
+  stil(0, 18, 0, 18, "antetS"); stil(0, 19, 0, 21, "antet");
+  let t = 1, totTratat = 0, totValTratat = 0;
+  coduri.forEach((cod) => {
+    const kg = r2(fractii.filter((x) => x.cod_tratat === cod).reduce((s, x) => s + numar(x.kg), 0));
+    const pret = pretCod(cod);
+    pune(t, 18, denCod.get(cod) ? `${cod} - ${denCod.get(cod)}` : cod); pune(t, 19, kg, KG);
+    if (pret !== null) { pune(t, 20, r2(kg * pret), LEI); pune(t, 21, pret, PRET); totValTratat += r2(kg * pret); }
+    stil(t, 18, t, 18, "txt"); stil(t, 19, t, 21, "num");
+    totTratat += kg; t++;
+  });
+  if (coduri.length) { pune(t, 18, "TOTAL"); pune(t, 19, r2(totTratat), KG); pune(t, 20, r2(totValTratat), LEI); stil(t, 18, t, 18, "total"); stil(t, 19, t, 21, "totalNum"); t++; }
+  pune(t, 18, coduri.length ? "Valoare = kg tratat x pretul mediu de achizitie al codului." : "Nu sunt fractii importate pentru aceasta luna.");
+  stil(t, 18, t, 21, "nota"); merges.push({ s: { r: t + DECALAJ, c: 18 }, e: { r: t + DECALAJ, c: 21 } });
+
   const aoa = [];
   for (let i = 0; i <= maxR; i++) { const rand = []; for (let c = 0; c <= maxC; c++) rand.push(grila.has(`${i},${c}`) ? grila.get(`${i},${c}`) : null); aoa.push(rand); }
-  const cols = [42, 15, 18, 14, 3, 3, 42, 15, 18, 14, 3, 12, 14, 38, 17, 19];
+  const cols = [44, 11, 15, 18, 13, 3, 44, 11, 15, 18, 13, 3, 12, 14, 38, 17, 19, 3, 38, 15, 17, 13];
   return {
     aoa, formate, merges, cols, stiluri, inaltimi,
-    rezumat: { kgAchizitii: r2(ach.kg), valAchizitii: r2(ach.val), kgLivrari: r2(liv.kg), valLivrari: r2(liv.val), tratat: coduri.map((c) => [c, r2(fractii.filter((x) => x.cod_tratat === c).reduce((s, x) => s + numar(x.kg), 0))]) },
+    rezumat: { kgAchizitii: r2(ach.kg), valAchizitii: r2(ach.val), kgDeee: r2(achDeee.kg), valDeee: r2(achDeee.val), kgAlte: r2(achAlte.kg), valAlte: r2(achAlte.val), kgLivrari: r2(liv.kg), valLivrari: r2(liv.val), tratat: coduri.map((c) => [c, r2(fractii.filter((x) => x.cod_tratat === c).reduce((s, x) => s + numar(x.kg), 0))]) },
   };
 }
 
