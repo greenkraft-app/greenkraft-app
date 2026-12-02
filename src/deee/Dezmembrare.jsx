@@ -4,6 +4,7 @@ import { useStoc, cheieStoc, calculeazaStoc, problemeStoc } from "./stoc";
 import { dataRo, fmtKg } from "./constante";
 import { etichetaReteta, tipulRetetei } from "./Retete";
 import { htmlPv } from "./pv";
+import ImportFractiiTratate from "./ImportFractiiTratate";
 
 const r3 = (n) => Math.round((Number(n) || 0) * 1000) / 1000;
 const azi = () => new Date().toISOString().slice(0, 10);
@@ -280,6 +281,7 @@ export default function Dezmembrare({ sb, G, ui, currentUser, logAction, confirm
 
   return (
     <div>
+      <ImportFractiiTratate sb={sb} G={G} ui={ui} currentUser={currentUser} logAction={logAction} confirmDel={confirmDel} />
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
         {card("Operațiuni", lista.length, "#1e293b")}
         {card("Total greutate (kg)", fmtKg(totKg), "#047857")}

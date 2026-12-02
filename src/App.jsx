@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, Fragment } from "react";
 import { createClient } from "@supabase/supabase-js";
 import Deee from "./deee/Deee";
+import { borderouEAchizitie, construiesteCentralizator, foaieFractii, comparaLuni, numeLunaMare } from "./centralizator";
 
 // ── Supabase client ───────────────────────────────────────────
 const sb = createClient(
@@ -1311,7 +1312,7 @@ export default function App() {
   const generateBackup = async () => {
     setBackupLoading(true);
     try {
-      const tables = ['registru', 'procese_verbale', 'cheltuieli', 'colectari', 'livrari', 'datorii', 'avansuri', 'contracte', 'auto_vehicule', 'auto_documente', 'furnizori_pf', 'furnizori_pj', 'salariati', 'stoc_manual', 'parole', 'declaratii', 'audit_log'];
+      const tables = ['registru', 'procese_verbale', 'cheltuieli', 'colectari', 'livrari', 'datorii', 'avansuri', 'contracte', 'auto_vehicule', 'auto_documente', 'fractii_tratare', 'furnizori_pf', 'furnizori_pj', 'salariati', 'stoc_manual', 'parole', 'declaratii', 'audit_log'];
       const backup = { version: 1, app: "greenkraft-app", timestamp: new Date().toISOString(), generated_by: currentUser || "Anonim" };
       for (const t of tables) {
         try { const { data } = await sb.from(t).select("*"); backup[t] = data || []; }
@@ -1454,6 +1455,9 @@ export default function App() {
   const [rapDateStart, setRapDateStart] = useState("");
   const [rapDateEnd, setRapDateEnd] = useState("");
   const [rapLoading, setRapLoading] = useState(false);
+  // Fractiile rezultate din tratare (importate in DEEE -> Dezmembrare) -> foile „Fractii” si „Centralizator <Luna>” din Raportul Complet
+  const [fractiiTratare, setFractiiTratare] = useState([]);
+  const [rapLunaCentr, setRapLunaCentr] = useState(""); // "" = ultima luna importata, "-" = fara Centralizator, altfel "MM.AAAA"
   // ── Trasabilitate state ───────────────────────────────────
   const [trasFilter, setTrasFilter] = useState("");
   const [trasMonth, setTrasMonth] = useState("");
@@ -1619,6 +1623,7 @@ export default function App() {
   useSupaTable("cantar_live", setCantarLiveRows);
   useSupaTable("print_queue", setPrintQueue);
   useSupaTable("anexa3", setAnexa3List);
+  useSupaTable("fractii_tratare", setFractiiTratare);
 
   // Effective produse list: from DB if loaded, else fallback to hardcoded constant
   const produseList = produseLista.length > 0 ? produseLista : PRODUSE_LIST;
@@ -2911,17 +2916,8 @@ export default function App() {
 
   // Un borderou (Registru PF) poate fi deja trecut manual in Achizitii: la nr. document apare "GK 18054" / "GK18054" / "18054", cu acelasi furnizor
   // (sau aceeasi data / cantitate). Acelea nu se mai aduc a doua oara in raport.
-  const alnumDoc = (x) => String(x || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const faraDiacr = (x) => String(x || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
-  const borderouInAchizitii = (b, achizitii) => {
-    const nr = alnumDoc(b.nr), serie = alnumDoc(b.serie);
-    if (!nr) return false;
-    return achizitii.some((c) => {
-      const d = alnumDoc(c.nr_doc);
-      if (!(d === nr || d === serie + nr || (serie && d.startsWith(serie) && d.endsWith(nr)))) return false;
-      return faraDiacr(c.furn) === faraDiacr(b.furnizor) || c.data === b.data || Math.abs((parseSuma(c.cant) || 0) - (parseSuma(b.cantitate) || 0)) < 0.01;
-    });
-  };
+  // (regula de potrivire e in centralizator.js, ca sa o foloseasca la fel si Centralizatorul)
+  const borderouInAchizitii = (b, achizitii) => achizitii.some((c) => borderouEAchizitie(b, c));
   // Raportul Achizitii = achizitiile cu nr. document + borderourile din Registru PF care nu sunt deja printre ele, in ordinea datei
   const buildColRows = () => {
     const achizitii = colRows.filter(r => r.nr_doc && inRange(r.data));
@@ -2929,6 +2925,13 @@ export default function App() {
     const dinAchizitii = achizitii.map(achizitieRow);
     const ts = (row) => { const d = parseDateRO(row[2]); return d ? d.getTime() : Infinity; };
     return [...dinAchizitii, ...borderouri].map((row, i) => ({ row, i })).sort((a, b) => ts(a.row) - ts(b.row) || a.i - b.i).map(x => x.row);
+  };
+  // Foaia „Achizitii Persoane Juridice” din Raportul Complet: doar achizitiile cu nr. document. Borderourile raman numai in foaia Registru PF,
+  // deci si achizitiile care sunt de fapt un borderou trecut manual aici (GK 18054...) nu se mai repeta.
+  const buildColRowsFaraBorderouri = () => {
+    const borderouri = registru.filter(r => inRange(r.data));
+    return colRows.filter(r => r.nr_doc && inRange(r.data) && !borderouri.some((b) => borderouEAchizitie(b, r))).map(achizitieRow)
+      .map((row, i) => ({ row, i })).sort((a, b) => { const ts = (x) => { const d = parseDateRO(x[2]); return d ? d.getTime() : Infinity; }; return ts(a.row) - ts(b.row) || a.i - b.i; }).map(x => x.row);
   };
   const achizitieRow = (r) => {
     const cant = parseSuma(r.cant) || 0;
@@ -2989,6 +2992,33 @@ export default function App() {
     return window.XLSX;
   };
 
+  // Importul fractiilor se face in DEEE -> Dezmembrare; cand deschizi Rapoartele reluam lista din baza, ca sa fie cea de acum
+  useEffect(() => {
+    if (tab !== "rapoarte") return;
+    let activ = true;
+    (async () => {
+      const toate = [];
+      for (let de = 0; de < 100000; de += 1000) {
+        const { data, error } = await sb.from("fractii_tratare").select("*").order("created_at", { ascending: true }).order("id", { ascending: true }).range(de, de + 999);
+        if (error || !data) return;
+        toate.push(...data);
+        if (data.length < 1000) break;
+      }
+      if (activ) setFractiiTratare(toate);
+    })();
+    return () => { activ = false; };
+  }, [tab]);
+  // Luna pentru foile „Fractii” si „Centralizator” din Raportul Complet: cele alese in lista, altfel ultima luna cu fractii importate
+  const luniFractii = [...new Set(fractiiTratare.map((f) => f.luna))].sort((a, b) => comparaLuni(b, a));
+  const lunaCentr = rapLunaCentr === "-" ? "" : (luniFractii.includes(rapLunaCentr) ? rapLunaCentr : (luniFractii[0] || ""));
+  const adaugaFoaieAoa = (XLSX, wb, nume, foaie) => {
+    const ws = XLSX.utils.aoa_to_sheet(foaie.aoa);
+    ws["!cols"] = foaie.cols.map((w) => ({ wch: w }));
+    if (foaie.merges?.length) ws["!merges"] = foaie.merges;
+    foaie.formate.forEach(([r, c, z]) => { const cel = ws[XLSX.utils.encode_cell({ r, c })]; if (cel) cel.z = z; });
+    XLSX.utils.book_append_sheet(wb, ws, nume);
+  };
+
   const exportExcel = async (type) => {
     setRapLoading(true);
     try {
@@ -2999,21 +3029,23 @@ export default function App() {
         const rows = buildPFRows();
         const ws = XLSX.utils.aoa_to_sheet([RAP_HEADERS, ...rows]);
         ws["!cols"] = RAP_HEADERS.map(h => ({ wch: Math.max(12, h.length + 2) }));
-        XLSX.utils.book_append_sheet(wb, ws, "Registru PF");
+        XLSX.utils.book_append_sheet(wb, ws, "Achizitii Persoane Fizice");
         if (type === "pf") fileName = `raport_PF_${today().replace(/\./g, "-")}.xlsx`;
       }
       if (type === "pj" || type === "all") {
         const rows = buildPJRows();
         const ws = XLSX.utils.aoa_to_sheet([RAP_HEADERS, ...rows]);
         ws["!cols"] = RAP_HEADERS.map(h => ({ wch: Math.max(12, h.length + 2) }));
-        XLSX.utils.book_append_sheet(wb, ws, "Registru PJ");
+        // Excel nu accepta nume de foaie peste 31 de caractere, deci „Achizitii Persoane Juridice (titlu gratuit)” e prescurtat
+        XLSX.utils.book_append_sheet(wb, ws, "Achizitii PJ (titlu gratuit)");
         if (type === "pj") fileName = `raport_PJ_${today().replace(/\./g, "-")}.xlsx`;
       }
       if (type === "col" || type === "all") {
-        const rows = buildColRows();
+        // Raportul Complet: fara borderouri (sunt in foaia Persoane Fizice). Exportul separat „Achizitii” le pastreaza, ca sa fie lista completa.
+        const rows = type === "all" ? buildColRowsFaraBorderouri() : buildColRows();
         const ws = XLSX.utils.aoa_to_sheet([RAP_HEADERS, ...rows]);
         ws["!cols"] = RAP_HEADERS.map(h => ({ wch: Math.max(12, h.length + 2) }));
-        XLSX.utils.book_append_sheet(wb, ws, "Achiziții");
+        XLSX.utils.book_append_sheet(wb, ws, type === "all" ? "Achizitii Persoane Juridice" : "Achiziții");
         if (type === "col") fileName = `raport_Achizitii_${today().replace(/\./g, "-")}.xlsx`;
       }
       if (type === "liv" || type === "all") {
@@ -3036,6 +3068,12 @@ export default function App() {
         ws["!cols"] = RAP_HEADERS_STOC.map(h => ({ wch: Math.max(12, h.length + 2) }));
         XLSX.utils.book_append_sheet(wb, ws, "Stoc pe Deșeu");
         if (type === "stoc") fileName = `raport_Stoc_${today().replace(/\./g, "-")}.xlsx`;
+      }
+      if (type === "all" && lunaCentr) {
+        const fr = fractiiTratare.filter((f) => f.luna === lunaCentr);
+        adaugaFoaieAoa(XLSX, wb, "Fractii", foaieFractii(lunaCentr, fr));
+        adaugaFoaieAoa(XLSX, wb, "Centralizator " + numeLunaMare(lunaCentr).split(" ")[0],
+          construiesteCentralizator({ luna: lunaCentr, achizitii: colRows, borderouri: registru, pvuri: pvList, livrari: livRows, produse: produseList, fractii: fr }));
       }
       if (type === "all") fileName = `raport_complet_${today().replace(/\./g, "-")}.xlsx`;
       XLSX.writeFile(wb, fileName);
@@ -7971,7 +8009,18 @@ Reguli:
               <div style={{ background: "#fff", border: "2px solid #455a64", borderRadius: 10, padding: 16, textAlign: "center" }}>
                 <div style={{ fontSize: 32, marginBottom: 8 }}>📊</div>
                 <div style={{ fontWeight: 700, color: "#455a64", fontSize: 14, marginBottom: 4 }}>Raport Complet</div>
-                <div style={{ fontSize: 11, color: "#666", marginBottom: 12 }}>PF + PJ + Achiziții + Vânzări + Tichete + Stoc<br/>{registru.length + pvList.length + colRows.filter(r => r.nr_doc).length + livRows.filter(r => r.nr).length + ticheteList.length} înregistrări</div>
+                <div style={{ fontSize: 11, color: "#666", marginBottom: 12 }}>PF + PJ + Achiziții + Vânzări + Tichete + Stoc{lunaCentr ? " + Fracții + Centralizator" : ""}<br/>{registru.length + pvList.length + colRows.filter(r => r.nr_doc).length + livRows.filter(r => r.nr).length + ticheteList.length} înregistrări</div>
+                {luniFractii.length > 0 ? (
+                  <div style={{ marginBottom: 12, fontSize: 11, color: "#455a64" }}>
+                    Foile „Fractii” + „Centralizator” pentru:{" "}
+                    <select value={rapLunaCentr === "-" ? "-" : lunaCentr} onChange={(e) => setRapLunaCentr(e.target.value)} style={{ border: "1px solid #ccc", borderRadius: 5, padding: "3px 6px", fontSize: 11, marginLeft: 4 }}>
+                      {luniFractii.map((l) => <option key={l} value={l}>{numeLunaMare(l)}</option>)}
+                      <option value="-">— fără —</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div style={{ marginBottom: 12, fontSize: 11, color: "#e65100" }}>Importă fracțiile din tratare în ♻️ DEEE → 🔧 Dezmembrare ca să apară foile „Fractii” și „Centralizator”.</div>
+                )}
                 <button onClick={() => exportExcel("all")} disabled={rapLoading || (registru.length === 0 && pvList.length === 0 && colRows.filter(r => r.nr_doc).length === 0 && livRows.filter(r => r.nr).length === 0 && ticheteList.length === 0)} style={{ width: "100%", padding: "10px", background: rapLoading ? "#ccc" : "#455a64", color: "#fff", border: "none", borderRadius: 6, cursor: rapLoading ? "wait" : "pointer", fontSize: 13, fontWeight: 700 }}>
                   {rapLoading ? "⏳ Generez..." : "📥 Descarcă Excel Complet"}
                 </button>
