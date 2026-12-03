@@ -7638,8 +7638,8 @@ Reguli:
                 </div>
                 <div style={{ fontSize: 11, color: "#78909c", marginBottom: 8 }}>Când reînnoiești un document (de ex. RCA), adaugi unul nou pentru aceeași mașină: cel cu expirarea cea mai îndepărtată devine cel valabil, iar cel vechi trece automat în arhivă. Alertele (⚠️ de pe tab) numără doar documentele valabile ale fiecărei mașini.</div>
                 <div style={TBL}>
-                  <table style={{ borderCollapse: "collapse", width: "100%", tableLayout: "fixed", minWidth: 1180 }}>
-                    <colgroup><col style={{ width: 28 }} /><col style={{ width: 120 }} /><col style={{ width: 140 }} /><col style={{ width: 130 }} /><col style={{ width: 150 }} /><col style={{ width: 105 }} /><col style={{ width: 105 }} /><col style={{ width: 120 }} /><col style={{ width: 90 }} /><col style={{ width: 75 }} /><col style={{ width: "auto" }} /><col style={{ width: 30 }} /></colgroup>
+                  <table style={{ borderCollapse: "collapse", width: "100%", tableLayout: "fixed", minWidth: 1260 }}>
+                    <colgroup><col style={{ width: 28 }} /><col style={{ width: 120 }} /><col style={{ width: 140 }} /><col style={{ width: 130 }} /><col style={{ width: 150 }} /><col style={{ width: 145 }} /><col style={{ width: 145 }} /><col style={{ width: 120 }} /><col style={{ width: 90 }} /><col style={{ width: 75 }} /><col style={{ width: "auto" }} /><col style={{ width: 30 }} /></colgroup>
                     <thead><tr>
                       <th style={th({})}></th>
                       <th style={th({ textAlign: "center" })}>Mașina</th>
