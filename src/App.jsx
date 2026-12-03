@@ -2604,7 +2604,7 @@ export default function App() {
   const setPV = (fn) => setPvBorderouri((p) => { const n = [...p]; n[activePV] = fn(n[activePV]); return n; });
   const updPV = (f, v) => setPV((p) => {
     if (f === "nr_pv") return { ...p, nr_pv: v, nr_anexa: v };
-    if (f === "serie") {
+    if (f === "serie" && !p._editId) { // la un PV deja emis, numarul ramane cel scris de tine
       const filtered = pvList.filter(x => x.serie === v);
       const defaults = { A: 837, PV: 6585, GK: 0 };
       const maxNr = filtered.length ? Math.max(...filtered.map(x => parseInt(x.nr_pv) || 0)) : (defaults[v] ?? 0);
@@ -2641,13 +2641,62 @@ export default function App() {
       client_reg_com: f.reg_com || "",
       client_judet: f.judet || "",
       adresa_incarcare: f.adresa || "",
-      materiale: materialeAuto,
+      materiale: p._editId ? p.materiale : materialeAuto,
     }));
     setPjSearchPV(f.denumire);
     setPjOpenPV(false);
   };
 
+  // ── Editarea unui PV deja emis: se deschide in editor, ca borderou separat marcat cu _editId ──
+  const editeazaPV = (id) => {
+    const found = pvList.find((x) => x.id === id);
+    if (!found) return;
+    const deschis = pvBorderouri.findIndex((x) => x._editId === id);
+    if (deschis >= 0) setActivePV(deschis);
+    else {
+      const mats = (found.materiale || []).map(({ la_descarcare, ...m }) => ({ ...m }));
+      setPvBorderouri((p) => [...p, { ...found, materiale: mats.length ? mats : [{ den: "", cod: "", cod_art: "", cant: "" }], _editId: id, _laDesc: cantarireLaDescarcare(found), _original: found }]);
+      setActivePV(pvBorderouri.length);
+    }
+    setPjSearchPV((deschis >= 0 ? pvBorderouri[deschis] : found).client_denumire || "");
+    setPvPreview(false);
+    setPvSubTab("editor");
+  };
+  const inchideEditarePV = () => {
+    const ramase = pvBorderouri.filter((_, i) => i !== activePV);
+    const lista = ramase.length ? ramase : [newPV(pvList)];
+    setPvBorderouri(lista);
+    setActivePV(0);
+    setPjSearchPV(lista[0].client_denumire || "");
+    setPvPreview(false);
+    setPvSubTab("registru");
+  };
+  const salveazaModificariPV = async () => {
+    const original = pv._original;
+    const faraCant = pv.materiale.filter((m) => m.den && !String(m.cant ?? "").trim());
+    if (!pv._laDesc && faraCant.length) { alert(`Completați cantitatea la: ${faraCant.map((m) => m.den).join(", ")} (sau ștergeți rândul cu ✕).`); return; }
+    const mats = pv.materiale.filter((m) => m.den).map((m) => (pv._laDesc ? { ...m, la_descarcare: true } : m));
+    if (!mats.length) { alert("PV-ul trebuie să aibă cel puțin un material!"); return; }
+    if (!pv.client_denumire) { alert("Selectați o firmă (Pers. Juridică)!"); return; }
+    if (!String(pv.nr_pv || "").trim()) { alert("Completați numărul PV!"); return; }
+    if (pvList.some((x) => x.id !== pv._editId && x.serie === pv.serie && String(x.nr_pv) === String(pv.nr_pv))) { alert(`⚠️ PV ${pv.serie} ${pv.nr_pv} există deja!`); return; }
+    // trimit doar campurile pe care le-ai schimbat, ca sa nu suprascriu altceva modificat intre timp
+    const nou = Object.fromEntries(Object.entries({ ...pv, materiale: mats }).filter(([k]) => !k.startsWith("_") && k !== "id" && k !== "created_at"));
+    const text = (v) => (v && typeof v === "object" ? JSON.stringify(v) : String(v ?? ""));
+    const schimbate = Object.keys(nou).filter((k) => text(nou[k]) !== text(original[k]));
+    if (!schimbate.length) { alert("Nu ați modificat nimic."); inchideEditarePV(); return; }
+    const patch = Object.fromEntries(schimbate.map((k) => [k, nou[k]]));
+    const { data, error } = await sb.from("procese_verbale").update(patch).eq("id", pv._editId).select();
+    if (error) { alert("❌ Eroare la salvarea modificărilor: " + error.message); return; }
+    if (!data || !data.length) { alert("❌ PV-ul nu mai există în baza de date (poate a fost șters). Nu am salvat nimic."); return; }
+    setPvList((p) => p.map((x) => (x.id === pv._editId ? data[0] : x)));
+    logAction("update", "procese_verbale", `${pv.serie} ${pv.nr_pv}`, { ...patch, _inainte: Object.fromEntries(schimbate.map((k) => [k, original[k] ?? ""])) });
+    alert(`✅ PV ${pv.serie} ${pv.nr_pv} actualizat!`);
+    inchideEditarePV();
+  };
+
   const salveazaPV = async () => {
+    if (pv._editId) { await salveazaModificariPV(); return; }
     const mats = pv._laDesc
       ? pv.materiale.filter((m) => m.den).map((m) => ({ ...m, la_descarcare: true }))
       : pv.materiale.filter((m) => m.den && m.cant);
@@ -5653,14 +5702,17 @@ Reguli:
             {pvSubTab === "editor" && (
               <div>
                 <div style={{ display: "flex", gap: 8, marginBottom: 12, alignItems: "center", flexWrap: "wrap" }}>
-                  {pvBorderouri.map((_, i) => (<button key={i} onClick={() => { setActivePV(i); setPvPreview(false); setPjSearchPV(pvBorderouri[i].client_denumire || ""); }} style={{ padding: "4px 12px", border: `2px solid ${activePV === i ? "#e65100" : "#ccc"}`, borderRadius: 20, background: activePV === i ? "#e65100" : "#fff", color: activePV === i ? "#fff" : "#555", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{pvBorderouri[i].serie} #{pvBorderouri[i].nr_pv || "nou"}</button>))}
+                  {pvBorderouri.map((_, i) => (<button key={i} onClick={() => { setActivePV(i); setPvPreview(false); setPjSearchPV(pvBorderouri[i].client_denumire || ""); }} style={{ padding: "4px 12px", border: `2px solid ${activePV === i ? "#e65100" : "#ccc"}`, borderRadius: 20, background: activePV === i ? "#e65100" : "#fff", color: activePV === i ? "#fff" : "#555", cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{pvBorderouri[i]._editId ? "✏️ " : ""}{pvBorderouri[i].serie} #{pvBorderouri[i].nr_pv || "nou"}</button>))}
                   <button onClick={() => { setPvBorderouri((p) => [...p, newPV(pvList)]); setActivePV(pvBorderouri.length); setPvPreview(false); setPjSearchPV(""); }} style={{ padding: "4px 12px", border: "2px dashed #aaa", borderRadius: 20, background: "#f9f9f9", color: "#666", cursor: "pointer", fontSize: 12 }}>+ PV nou</button>
                   <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
-                    <button onClick={salveazaPV} style={{ padding: "6px 14px", background: "#e65100", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>💾 Salvează</button>
+                    <button onClick={salveazaPV} style={{ padding: "6px 14px", background: "#e65100", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{pv._editId ? "💾 Salvează modificările" : "💾 Salvează"}</button>
+                    {pv._editId && <button onClick={inchideEditarePV} style={{ padding: "6px 14px", background: "#fff", color: "#c62828", border: "1px solid #c62828", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>✕ Renunță</button>}
                     <button onClick={() => setPvPreview((p) => !p)} style={{ padding: "6px 14px", background: pvPreview ? "#1565c0" : G, color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>{pvPreview ? "✏️ Editare" : "👁️ Preview"}</button>
                     {pvPreview && <button onClick={handlePrintPV} style={{ padding: "6px 14px", background: "#333", color: "#fff", border: "none", borderRadius: 6, cursor: "pointer", fontSize: 12, fontWeight: 600 }}>🖨️ Print</button>}
                   </div>
                 </div>
+
+                {pv._editId && <div style={{ marginBottom: 12, background: "#fffbeb", border: "1px solid #fcd34d", borderRadius: 8, padding: "8px 12px", fontSize: 12, color: "#92400e" }}>✏️ Editezi PV-ul deja emis <b>{pv._original.serie} {pv._original.nr_pv}</b> din {pv._original.data}. Modificările se salvează doar când apeși „Salvează modificările”. După salvare, printează-l din nou dacă ai nevoie de hârtia actualizată.</div>}
 
                 {!pvPreview && (
                   <div style={{ display: "flex", gap: 14, flexWrap: "wrap" }}>
@@ -5825,10 +5877,11 @@ Reguli:
                       <th style={th({ background: "#e65100", width: 200 })}>Denumire Deseu</th>
                       <th style={th({ background: "#e65100", width: 80 })}>Cant.(kg)</th>
                       <th style={th({ background: "#e65100", width: 70 })}>🖨️ Print</th>
+                      <th style={th({ background: "#e65100", width: 70 })}>✏️ Editare</th>
                       <th style={th({ background: "#e65100", width: 30 })}></th>
                     </tr></thead>
                     <tbody>
-                      {pvList.length === 0 && <tr><td colSpan={10} style={{ textAlign: "center", padding: 20, color: "#aaa" }}>Niciun PV salvat. Creează unul în Editor.</td></tr>}
+                      {pvList.length === 0 && <tr><td colSpan={11} style={{ textAlign: "center", padding: 20, color: "#aaa" }}>Niciun PV salvat. Creează unul în Editor.</td></tr>}
                       {sortByDateAsc(filteredPV).flatMap((r, pi) => {
                         const mats = (r.materiale || []).filter(m => m.den);
                         if (!mats.length) return [];
@@ -5853,13 +5906,14 @@ Reguli:
                                   >🖨️ {mats.length > 1 ? `(${mats.length})` : ""}</button>
                                 )}
                               </td>
+                              <td style={td({ textAlign: "center", padding: 3, background: rowBg })}>{isFirst && <button onClick={() => editeazaPV(r.id)} title={`Editează tot PV-ul ${r.serie} ${r.nr_pv}`} style={{ background: "#fff3e0", border: "1px solid #ffcc80", borderRadius: 4, cursor: "pointer", color: "#e65100", fontSize: 11, fontWeight: 700, padding: "2px 8px" }}>✏️</button>}</td>
                               <td style={td({ textAlign: "center", padding: 3, background: rowBg })}>{isFirst && <button onClick={() => delPV(r.id)} style={{ background: "none", border: "none", cursor: "pointer", color: "#e53935", fontSize: 13 }}>✕</button>}</td>
                             </tr>
                           );
                         });
                       })}
                     </tbody>
-                    <tfoot><tr style={{ background: "#e65100", color: "#fff" }}><td colSpan={7} style={{ padding: "6px 10px", fontWeight: 700, fontSize: 12 }}>TOTAL</td><td style={{ padding: "6px", textAlign: "right", fontWeight: 700 }}>{fmt(totKgFilt)} kg</td><td colSpan={2}></td></tr></tfoot>
+                    <tfoot><tr style={{ background: "#e65100", color: "#fff" }}><td colSpan={7} style={{ padding: "6px 10px", fontWeight: 700, fontSize: 12 }}>TOTAL</td><td style={{ padding: "6px", textAlign: "right", fontWeight: 700 }}>{fmt(totKgFilt)} kg</td><td colSpan={3}></td></tr></tfoot>
                   </table>
                 </div>
               </div>
