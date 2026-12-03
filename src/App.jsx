@@ -367,12 +367,25 @@ function DateInput({ value, onChange, style = {} }) {
     if (!m) return "";
     return `${m[3]}.${m[2]}.${m[1]}`;
   };
+  // Cand scrii data de la tastatura, o tin aici si o trimit abia la iesirea din camp (sau la Enter). Trimisa dupa fiecare cifra,
+  // anul era rescris in timp ce il tastai (2027 ajungea 0007), iar tabelele sortate dupa data mutau randul de sub cursor.
+  const [ciorna, setCiorna] = useState(null);
+  const tastat = useRef(false);
+  const anIncomplet = (iso) => !!iso && Number(iso.split("-")[0]) < 1900;
+  const trimite = (iso) => {
+    setCiorna(null);
+    if (anIncomplet(iso) || iso === toIso(value)) return; // an neterminat: ramane data dinainte
+    onChange(fromIso(iso));
+  };
   return (
     <input
       type="date"
       style={{ width: "100%", border: "1px solid transparent", borderRadius: 3, padding: "3px 5px", fontSize: 12, background: "transparent", outline: "none", fontFamily: "inherit", textAlign: "center", ...style }}
-      value={toIso(value)}
-      onChange={(e) => onChange(fromIso(e.target.value))}
+      value={ciorna ?? toIso(value)}
+      onChange={(e) => { const iso = e.target.value; if (tastat.current || anIncomplet(iso)) setCiorna(iso); else trimite(iso); }}
+      onKeyDown={(e) => { if (e.key === "Enter") { if (ciorna !== null) trimite(ciorna); } else if (e.key !== "Tab") tastat.current = true; }}
+      onMouseDown={() => { tastat.current = false; }} // alegerea din calendar se salveaza imediat
+      onBlur={() => { tastat.current = false; if (ciorna !== null) trimite(ciorna); }}
     />
   );
 }
